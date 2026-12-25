@@ -64,21 +64,21 @@ function readBody(req) {
   });
 }
 
-// The page and the engine are compressed once (brotli and gzip, built-in zlib) and kept in memory.
-// Browsers revalidate with the ETag, so a repeat visit is a tiny 304 until the files change.
+// The two static files are compressed once (brotli and gzip) and kept in memory. They are re-read when the file
+// changes on disk, carry an ETag so a repeat visit is a 304 with no body, and Vary tells caches which one they hold.
+// The live stream and the API are never compressed.
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8' };
-const assets = new Map();   // file -> { mtime, etag, raw, gz, br }
+const assets = new Map();
 function loadAsset(f) {
-  const full = path.join(PUB, f);
-  let st;
-  try { st = fs.statSync(full); } catch (e) { return null; }
-  const have = assets.get(f);
-  if (have && have.mtime === st.mtimeMs) return have;
-  const raw = fs.readFileSync(full);
+  const file = path.join(PUB, f);
+  const mtime = fs.statSync(file).mtimeMs;
+  const hit = assets.get(f);
+  if (hit && hit.mtime === mtime) return hit;
+  const raw = fs.readFileSync(file);
   const a = {
-    mtime: st.mtimeMs, raw,
-    etag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"',
-    gz: zlib.gzipSync(raw, { level: 9 }),
+    mtime, raw,
+    etag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 20) + '"',
+    gzip: zlib.gzipSync(raw, { level: 9 }),
     br: zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length } })
   };
   assets.set(f, a);
@@ -86,15 +86,15 @@ function loadAsset(f) {
 }
 function serveStatic(req, res, url) {
   const f = url.pathname === '/' ? '/index.html' : url.pathname;
-  if (f !== '/index.html' && f !== '/engine.js') { res.writeHead(404); return res.end('Not found'); }
-  const a = loadAsset(f);
-  if (!a) { res.writeHead(404); return res.end('Not found'); }
+  if ((req.method !== 'GET' && req.method !== 'HEAD') || (f !== '/index.html' && f !== '/engine.js')) { res.writeHead(404); return res.end('Not found'); }
+  let a;
+  try { a = loadAsset(f); } catch (e) { res.writeHead(404); return res.end('Not found'); }
   const headers = { 'Content-Type': MIME[path.extname(f)], 'Cache-Control': 'no-cache', 'ETag': a.etag, 'Vary': 'Accept-Encoding' };
   if (req.headers['if-none-match'] === a.etag) { res.writeHead(304, headers); return res.end(); }
-  const accept = String(req.headers['accept-encoding'] || '');
+  const ae = String(req.headers['accept-encoding'] || '');
   let body = a.raw;
-  if (/\bbr\b/.test(accept)) { body = a.br; headers['Content-Encoding'] = 'br'; }
-  else if (/\bgzip\b/.test(accept)) { body = a.gz; headers['Content-Encoding'] = 'gzip'; }
+  if (/\bbr\b/.test(ae)) { body = a.br; headers['Content-Encoding'] = 'br'; }
+  else if (/\bgzip\b/.test(ae)) { body = a.gzip; headers['Content-Encoding'] = 'gzip'; }
   headers['Content-Length'] = body.length;
   res.writeHead(200, headers);
   res.end(req.method === 'HEAD' ? undefined : body);
@@ -207,7 +207,5 @@ setInterval(() => {
   });
 }, 10 * 60 * 1000);
 
-// compress the two files now, not on the first visitor's request
-['/index.html', '/engine.js'].forEach(loadAsset);
-
+['/index.html', '/engine.js'].forEach(loadAsset);   // compress before the first visitor arrives
 server.listen(PORT, () => console.log('Asshole listening on ' + PORT));

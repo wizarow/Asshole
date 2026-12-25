@@ -5,11 +5,13 @@
   'use strict';
 
   // Ranks run 3 (low) up to Ace (14) and 2 (15, the highest). A card is a suit letter plus its rank: 'S15' is the 2 of spades.
+  // The game uses two decks, so every card exists twice; the copy from the second deck ends in b ('S15b').
   var SUITS = ['C', 'D', 'H', 'S'];
   var SUIT_NAME = { S: 'Spades', H: 'Hearts', C: 'Clubs', D: 'Diamonds' };
   var SUIT_SYM = { S: '♠', H: '♥', C: '♣', D: '♦' };
   var TWO = 15;
-  var BOT_NAMES = ['Duke', 'Baron', 'Clerk', 'Intern', 'Boss', 'Chief', 'Temp', 'Manager', 'Auditor', 'Deputy'];
+  var BOT_NAMES = ['Duke', 'Baron', 'Clerk', 'Intern', 'Boss', 'Chief', 'Temp', 'Manager', 'Auditor', 'Deputy', 'Rookie', 'Analyst', 'Trainee', 'Director'];
+  var MIN_PLAYERS = 5, MAX_PLAYERS = 12;   // two decks: 104 cards, so 8 or 9 each at 12 players, 20 or 21 at 5
   var TITLE = { president: 'President', vp: 'Vice President', citizen: 'Citizen', va: 'Vice Asshole', asshole: 'Asshole' };
 
   function rnd(n) { return Math.floor(Math.random() * n); }
@@ -19,21 +21,21 @@
   }
   function newDeck() {
     var d = [];
-    SUITS.forEach(function (s) { for (var r = 3; r <= 15; r++) d.push(s + r); });
+    [0, 1].forEach(function (deck) { SUITS.forEach(function (s) { for (var r = 3; r <= 15; r++) d.push(s + r + (deck ? 'b' : '')); }); });
     return d;
   }
   function suitOf(c) { return c[0]; }
-  function rankOf(c) { return +c.slice(1); }
+  function rankOf(c) { return parseInt(c.slice(1), 10); }
   function rankLabel(r) { return r === 15 ? '2' : r === 14 ? 'A' : r === 13 ? 'K' : r === 12 ? 'Q' : r === 11 ? 'J' : String(r); }
   function cardLabel(c) { return rankLabel(rankOf(c)) + SUIT_SYM[suitOf(c)]; }
   function sortHand(h) {
-    return h.slice().sort(function (a, b) { return rankOf(a) - rankOf(b) || SUITS.indexOf(suitOf(a)) - SUITS.indexOf(suitOf(b)); });
+    return h.slice().sort(function (a, b) { return rankOf(a) - rankOf(b) || SUITS.indexOf(suitOf(a)) - SUITS.indexOf(suitOf(b)) || (a < b ? -1 : a > b ? 1 : 0); });
   }
   function cleanName(name) {
     return Array.from(String(name || '').replace(/\s+/g, ' ').trim()).slice(0, 16).join('');
   }
 
-  // Titles by finishing position. Up to 6 players: President, Citizens, Asshole.
+  // Titles by finishing position. With 5 players: President, Citizens, Asshole.
   // From 6 players the Vice President and Vice Asshole join in.
   var VICE_FROM = 6;
   function titlesFor(n) {
@@ -132,6 +134,7 @@
     opts = opts || {};
     this.code = code;
     this.fast = !!opts.fast;
+    this.minPlayers = opts.minPlayers || MIN_PLAYERS;   // only the tests lower this
     this.players = [];
     this.size = 5;
     this.phase = 'lobby';       // lobby | exchange | xdone | playing | trickdone | roundover | gameover
@@ -185,7 +188,7 @@
 
   Game.prototype.addHuman = function (name, token) {
     if (this.phase !== 'lobby') return { err: 'That game has already started' };
-    if (this.humans().length >= 8) return { err: 'Table is full' };
+    if (this.humans().length >= MAX_PLAYERS) return { err: 'Table is full' };
     if (!cleanName(name)) return { err: 'Enter your name' };
     var p = { id: this.nextId++, name: this.uniqueName(name), bot: false, token: token || null, connected: true, hand: [], tally: newTally() };
     this.players.push(p);
@@ -235,7 +238,7 @@
         if (!isHost || this.phase !== 'lobby') return { err: 'Only the host can do that' };
         var want = parseInt(a.size, 10);
         if (isNaN(want)) return { err: 'Bad size' };
-        this.size = Math.max(3, this.humans().length, Math.min(8, want));
+        this.size = Math.max(this.minPlayers, this.humans().length, Math.min(MAX_PLAYERS, want));
         this.emit();
         return { ok: true };
       }
@@ -277,7 +280,7 @@
       }
       case 'start': {
         if (!isHost || this.phase !== 'lobby') return { err: 'Only the host can start' };
-        if (Math.max(this.size, this.humans().length) < 3) return { err: 'Need at least 3 players. Add a bot.' };
+        if (Math.max(this.size, this.humans().length) < this.minPlayers) return { err: 'Need at least ' + this.minPlayers + ' players. Add a bot.' };
         var re = this.rolesMode ? this.rolesProblem() : null;
         if (re) return { err: re };
         this.begin();
@@ -373,7 +376,7 @@
     this.startRound();
   };
 
-  // The titles that must be held for the card hand-downs to work: all four from 7 players up, else President and Asshole.
+  // The titles that must be held for the card hand-downs to work: all four from 6 players up, else President and Asshole.
   Game.prototype.neededRoles = function () {
     var n = Math.max(this.size, this.humans().length);
     return n >= VICE_FROM ? ['president', 'vp', 'va', 'asshole'] : ['president', 'asshole'];
@@ -421,8 +424,8 @@
     var self = this;
     if (this.prevOrder) {
       // Asshole and President swap 3 cards and the vices swap 2 once there are vice titles (6+ players);
-      // with 4 or 5 players it is just the President and Asshole swapping 2, with 3 players 1
-      var order = this.prevOrder, k1 = n >= VICE_FROM ? 3 : (n >= 4 ? 2 : 1);
+      // with 5 players it is just the President and Asshole swapping 2
+      var order = this.prevOrder, k1 = n >= VICE_FROM ? 3 : 2;
       var pairs = [{ hi: order[0], lo: order[n - 1], k: k1 }];
       if (n >= VICE_FROM) pairs.push({ hi: order[1], lo: order[n - 2], k: 2 });
       pairs.forEach(function (pr) { pr.hiGive = null; pr.loGive = null; pr.done = false; });
@@ -736,6 +739,6 @@
   return {
     Game: Game, Bot: Bot, SUITS: SUITS, SUIT_NAME: SUIT_NAME, SUIT_SYM: SUIT_SYM, TITLE: TITLE, TWO: TWO,
     suitOf: suitOf, rankOf: rankOf, rankLabel: rankLabel, cardLabel: cardLabel, sortHand: sortHand, playError: playError, exchangeError: exchangeError,
-    titlesFor: titlesFor, VICE_FROM: VICE_FROM, newDeck: newDeck, shuffle: shuffle, cleanName: cleanName, groups: groups
+    titlesFor: titlesFor, VICE_FROM: VICE_FROM, MIN_PLAYERS: MIN_PLAYERS, MAX_PLAYERS: MAX_PLAYERS, newDeck: newDeck, shuffle: shuffle, cleanName: cleanName, groups: groups
   };
 });

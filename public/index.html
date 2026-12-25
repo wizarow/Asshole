@@ -76,7 +76,7 @@ input,.log,.note{-webkit-user-select:text;user-select:text;-webkit-touch-callout
 .pn{border:2px solid var(--ink);background:var(--lite);padding:4px 5px 5px;min-width:0;text-align:center;position:relative}
 .pn .pt{font-weight:800;font-size:.6rem;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);min-height:.8rem;line-height:1.1}
 .pn .pnm{font-family:'Courier Prime','Courier New',monospace;font-weight:700;font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pn .pc{font-size:.72rem;font-weight:600;color:var(--gray);white-space:nowrap}
+.pn .pc{font-size:.72rem;font-weight:600;color:var(--gray);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pn.turn{background:var(--or);border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);color:var(--on-or)}
 .pn.turn .pt,.pn.turn .pc{color:var(--on-or)}
 .pn .no{position:absolute;left:-7px;top:-9px;min-width:20px;height:20px;padding:0 4px;border-radius:10px;background:var(--ink);color:var(--paper);font-weight:800;font-size:.72rem;line-height:20px;text-align:center}
@@ -472,7 +472,7 @@ function lobbyHTML(s){
   for(var i=0;i<s.botCount;i++)h+='<div class="emp bot"><span class="nm">Bot, fills the seat</span><span class="tg">Temp</span></div>';
   h+='</div>';
   if(host){
-    h+='<div class="sec"><div class="lbl">Seats</div><div class="stepper"><button class="btn" data-a="size" data-d="-1" aria-label="Fewer seats">−</button><span class="v">'+s.n+'</span><button class="btn" data-a="size" data-d="1" aria-label="More seats">+</button><span class="note">'+(s.botCount?plural(s.botCount,'bot')+' will fill the rest':'no bots')+'</span></div></div>';
+    h+='<div class="sec"><div class="lbl">Seats</div><div class="stepper"><button class="btn" data-a="size" data-d="-1" aria-label="Fewer seats"'+(s.n<=E.MIN_PLAYERS?' disabled':'')+'>−</button><span class="v">'+s.n+'</span><button class="btn" data-a="size" data-d="1" aria-label="More seats"'+(s.n>=E.MAX_PLAYERS?' disabled':'')+'>+</button><span class="note">'+(s.botCount?plural(s.botCount,'bot')+' will fill the rest':'no bots')+'</span></div></div>';
     h+='<div class="sec"><label class="chk"><input type="checkbox" data-a="rolesmode"'+(s.rolesMode?' checked':'')+'><span>Start with roles. Choose the titles above; bots take any left over, and the card swap happens before the first game.</span></label>'
       +(s.rolesMode?'<div class="note">'+(s.rolesNeed.length===4?'Titles in play: President, Vice President, Vice Asshole, Asshole.':'Pick the President and the Asshole. The vice titles only apply from 6 players.')+'</div>':'')+'</div>';
     h+='<button class="btn pri" data-a="start">Start the game</button>';
@@ -494,7 +494,7 @@ function orderNums(s){
   return m;
 }
 function stripHTML(s){
-  var c=Math.min(4,s.players.length);
+  var np=s.players.length,c=Math.ceil(np/Math.ceil(np/4));   // at most 4 across, rows kept even: 5 is 3+2, 9 is 3+3+3
   var h='<div class="strip" style="--c:'+c+'">';
   var num=orderNums(s),ts=E.titlesFor(s.n);
   s.players.forEach(function(p){
@@ -709,14 +709,14 @@ function openModal(kind){
   modal=kind;var m=$('#modal'),h='';
   if(kind==='rules'){
     h='<div class="sheet" role="dialog" aria-label="How to play"><div class="hd"><div class="h2">How to play</div><button class="ib" data-a="close" aria-label="Close">×</button></div>'
-    +'<ul class="rules"><li>3 to 8 players, bots fill empty seats. Everyone is dealt the whole deck. The 2 is the highest card, then Ace, King down to 3.</li>'
+    +'<ul class="rules"><li>5 to 12 players, bots fill empty seats. The game uses two decks (104 cards), all dealt out, so every card appears twice. The 2 is the highest card, then Ace, King down to 3.</li>'
     +'<li>A game is one deal, played until only one player still has cards. Inside a game you play rounds: one player leads, the others beat it or pass, and whoever is left wins the round and leads the next one.</li>'
-    +'<li>The 3 of clubs starts the first game. Lead one card or a set of the same rank (pairs, three, four).</li>'
+    +'<li>The 3 of clubs starts the first game. Lead one card or a set of the same rank (pairs, three, four, and so on, up to eight with two decks).</li>'
     +'<li>Each player then beats it with the same number of cards of a higher rank, or passes. When everyone else passes, the last to play wins the round and leads.</li>'
     +'<li>A 2 is the highest card, but it does not win the round by itself: the next player can pass or put another 2 on top. The round is only won when everyone else passes.</li>'
-    +'<li>First out is President, last with cards is the Asshole, everyone in between is a Citizen. With 6 to 8 players the second out is Vice President and the second last is Vice Asshole.</li>'
+    +'<li>First out is President, last with cards is the Asshole, everyone in between is a Citizen. With 6 to 12 players the second out is Vice President and the second last is Vice Asshole.</li>'
     +'<li>When someone goes out and wins the round, the next player along the table leads. Small numbers next to the names show the order of play.</li>'
-    +'<li>Before the next game there is a card swap. The Asshole hands the President their best cards and the President hands down their lowest: 2 cards each with 4 or 5 players, 1 with 3 players. From 6 players it is 3 cards for the President and Asshole, and the Vice Asshole and Vice President swap 2. You pick the cards yourself; the game only accepts the right ones. Everyone else watches the swap.</li>'
+    +'<li>Before the next game there is a card swap. The Asshole hands the President their best cards and the President hands down their lowest: 2 cards each with 5 players. From 6 players it is 3 cards for the President and Asshole, and the Vice Asshole and Vice President swap 2. You pick the cards yourself; the game only accepts the right ones. Everyone else watches the swap.</li>'
     +'<li>The Asshole leads the next game. Host: tick “Start with roles” in the lobby to carry on a game with the titles you pick.</li></ul></div>';
   }else if(kind==='settings'&&snap){
     var host=amHost();

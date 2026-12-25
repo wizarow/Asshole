@@ -11,17 +11,24 @@ function t(name, fn) {
   try { const r = fn(); if (r && r.then) waits.push(r.then(ok, bad)); else ok(); } catch (e) { bad(e); }
 }
 
-function table(n, humans) {
-  const g = new Game('TEST', { fast: true });
+function table(n, humans, min) {
+  // most rigged-hand tests use tiny tables; they lower the minimum on purpose (the real minimum is tested on its own)
+  const g = new Game('TEST', { fast: true, minPlayers: min || 1 });
   for (let i = 0; i < humans; i++) g.addHuman('P' + (i + 1), 't' + i);
   g.size = n;
   return g;
 }
 
-t('deck has 52 cards, 2 is highest', () => {
+t('two decks: 104 distinct cards, every card twice, 2 is highest', () => {
   const d = E.newDeck();
-  assert.strictEqual(d.length, 52);
-  assert.strictEqual(new Set(d).size, 52);
+  assert.strictEqual(d.length, 104);
+  assert.strictEqual(new Set(d).size, 104);
+  const faces = {}; d.forEach(c => { const f = E.suitOf(c) + E.rankOf(c); faces[f] = (faces[f] || 0) + 1; });
+  assert.strictEqual(Object.keys(faces).length, 52);
+  assert.ok(Object.values(faces).every(x => x === 2));
+  assert.strictEqual(E.rankOf('S15b'), 15);
+  assert.strictEqual(E.suitOf('S15b'), 'S');
+  assert.strictEqual(E.MIN_PLAYERS, 5); assert.strictEqual(E.MAX_PLAYERS, 12);
   assert.strictEqual(E.rankLabel(15), '2');
   assert.ok(E.rankOf('S15') > E.rankOf('S14'));
 });
@@ -33,6 +40,31 @@ t('titles by finishing position', () => {
   assert.deepStrictEqual(E.titlesFor(6), ['president', 'vp', 'citizen', 'citizen', 'va', 'asshole']);
   assert.deepStrictEqual(E.titlesFor(7),['president', 'vp', 'citizen', 'citizen', 'citizen', 'va', 'asshole']);
   assert.deepStrictEqual(E.titlesFor(8), ['president', 'vp', 'citizen', 'citizen', 'citizen', 'citizen', 'va', 'asshole']);
+});
+
+t('titles for 12 players', () => {
+  const t12 = E.titlesFor(12);
+  assert.strictEqual(t12.length, 12);
+  assert.strictEqual(t12[0], 'president'); assert.strictEqual(t12[1], 'vp');
+  assert.strictEqual(t12[10], 'va'); assert.strictEqual(t12[11], 'asshole');
+  assert.strictEqual(t12.filter(x => x === 'citizen').length, 8);
+});
+
+t('second-deck twins play like any other card: pairs, and up to eight of a kind', () => {
+  assert.strictEqual(E.playError(['S9', 'S9b'], null), null, 'the same card from both decks is a pair');
+  const eight = []; ['C', 'D', 'H', 'S'].forEach(s => { eight.push(s + 9, s + '9b'); });
+  assert.strictEqual(E.playError(eight, null), null, 'eight of a kind');
+  assert.strictEqual(E.playError(['S15b'], { count: 1, rank: 15 }), null, 'a second-deck 2 on a 2');
+  const g = table(5, 5);
+  g.act(1, { type: 'start' });
+  const i0 = g.turnIdx, a = g.players[i0], b = g.players[(i0 + 1) % 5];
+  a.hand = ['S9', 'S9b', 'C4']; b.hand = ['H12', 'H12b', 'C6'];
+  assert.ok(g.act(a.id, { type: 'play', cards: ['S9', 'S9'] }).err, 'one card cannot be played twice');
+  assert.ok(g.act(a.id, { type: 'play', cards: ['S9', 'S9b'] }).ok);
+  assert.deepStrictEqual(a.hand, ['C4']);
+  assert.ok(g.act(b.id, { type: 'play', cards: ['H12', 'H12b'] }).ok);
+  assert.deepStrictEqual(b.hand, ['C6']);
+  g.destroy();
 });
 
 t('play rules: one rank, same count, strictly higher', () => {
@@ -50,25 +82,42 @@ t('play rules: one rank, same count, strictly higher', () => {
   assert.ok(E.playError(['H14'], { count: 1, rank: 15 }), 'nothing but a 2 beats a 2');
 });
 
-t('lobby: names, host, size, start needs 3', () => {
-  const g = table(3, 0);
+t('lobby: names, host, seats stay between 5 and 12, 13th player refused', () => {
+  const g = new Game('LOBBY', { fast: true });
   assert.ok(g.addHuman('', 'x').err);
   const a = g.addHuman('Sam', 'a'), b = g.addHuman('sam', 'b');
   assert.strictEqual(g.hostId, a.pid);
   assert.notStrictEqual(g.byId(b.pid).name.toLowerCase(), 'sam');
-  g.size = 3;
   g.act(a.pid, { type: 'size', size: 2 });
-  assert.strictEqual(g.size, 3);
+  assert.strictEqual(g.size, 5, 'never fewer than 5 seats');
+  g.act(a.pid, { type: 'size', size: 40 });
+  assert.strictEqual(g.size, 12, 'never more than 12 seats');
   assert.ok(g.act(b.pid, { type: 'start' }).err);   // not the host
+  for (let i = 3; i <= 12; i++) assert.ok(g.addHuman('P' + i, 't' + i).ok);
+  assert.ok(g.addHuman('Late', 'late').err, 'table is full at 12');
+  assert.ok(g.act(a.pid, { type: 'start' }).ok, '12 players start');
+  assert.strictEqual(g.players.length, 12);
+  g.destroy();
 });
 
-t('deal: every card dealt once, 3 of clubs leads first', () => {
-  for (const n of [3, 4, 5, 6, 7, 8]) {
+t('start needs 5 players, bots included', () => {
+  const g = new Game('MIN', { fast: true });
+  const a = g.addHuman('Sam', 'a');
+  g.size = 4;                       // cannot be set through the API, forced here
+  assert.ok(g.act(a.pid, { type: 'start' }).err, '4 is too few');
+  g.act(a.pid, { type: 'size', size: 5 });
+  assert.ok(g.act(a.pid, { type: 'start' }).ok, '1 human and 4 bots is enough');
+  assert.strictEqual(g.players.length, 5);
+});
+
+t('deal: both decks dealt out once, 3 of clubs leads first', () => {
+  for (const n of [5, 6, 7, 8, 9, 10, 11, 12]) {
     const g = table(n, 1);
     g.act(1, { type: 'start' });
     const all = [].concat(...g.players.map(p => p.hand));
-    assert.strictEqual(all.length, 52);
-    assert.strictEqual(new Set(all).size, 52);
+    assert.strictEqual(all.length, 104);
+    assert.strictEqual(new Set(all).size, 104);
+    g.players.forEach(p => assert.ok(p.hand.length === Math.floor(104 / n) || p.hand.length === Math.ceil(104 / n)));
     assert.ok(g.players[g.turnIdx].hand.includes('C3'), 'C3 holder leads');
     g.destroy();
   }
@@ -210,8 +259,8 @@ t('next round: Asshole hands over best cards, President hands cards back, Asshol
   assert.strictEqual(g.phase, 'exchange');
   assert.strictEqual(g.pending.length, 1);            // 4 players: only the President and Asshole swap
   const pres = P[0], asshole = P[3];
-  assert.strictEqual(pres.hand.length, 13);           // nothing moves until both sides have chosen
-  assert.strictEqual(asshole.hand.length, 13);
+  assert.strictEqual(pres.hand.length, 26);           // nothing moves until both sides have chosen
+  assert.strictEqual(asshole.hand.length, 26);
   const aSorted = E.sortHand(asshole.hand), pSorted = E.sortHand(pres.hand);
   const top2 = aSorted.slice(-2), low2 = pSorted.slice(0, 2);
   // cheating is refused: the Asshole must give its best, the President only its lowest
@@ -231,8 +280,8 @@ t('next round: Asshole hands over best cards, President hands cards back, Asshol
   assert.ok(g.act(asshole.id, { type: 'give', cards: top2 }).err, 'only once');
   assert.ok(g.act(pres.id, { type: 'give', cards: low2 }).ok);
   assert.strictEqual(g.phase, 'xdone');
-  assert.strictEqual(pres.hand.length, 13);
-  assert.strictEqual(asshole.hand.length, 13);
+  assert.strictEqual(pres.hand.length, 26);
+  assert.strictEqual(asshole.hand.length, 26);
   assert.ok(top2.every(c => pres.hand.includes(c)) && low2.every(c => asshole.hand.includes(c)));
   sp = g.snapshot(pres.id).xchg.mine; sa = g.snapshot(asshole.id).xchg.mine;
   assert.deepStrictEqual(sp.gave, low2); assert.deepStrictEqual(sp.got, top2);
@@ -241,7 +290,7 @@ t('next round: Asshole hands over best cards, President hands cards back, Asshol
   assert.strictEqual(g.phase, 'playing');
   assert.strictEqual(g.players[g.turnIdx].id, asshole.id);
   const all = [].concat(...g.players.map(p => p.hand));
-  assert.strictEqual(new Set(all).size, 52);
+  assert.strictEqual(new Set(all).size, 104);
   g.destroy();
 });
 
@@ -338,8 +387,8 @@ t('away humans in the swap are handled automatically, then the table carries on'
 
 t('bot never makes an illegal move', () => {
   for (let k = 0; k < 4000; k++) {
-    const hand = E.sortHand(E.shuffle(E.newDeck()).slice(0, 1 + Math.floor(Math.random() * 13)));
-    const trick = Math.random() < 0.3 ? null : { count: 1 + Math.floor(Math.random() * 3), rank: 3 + Math.floor(Math.random() * 12) };
+    const hand = E.sortHand(E.shuffle(E.newDeck()).slice(0, 1 + Math.floor(Math.random() * 21)));
+    const trick = Math.random() < 0.3 ? null : { count: 1 + Math.floor(Math.random() * 4), rank: 3 + Math.floor(Math.random() * 12) };
     for (const lvl of ['easy', 'medium', 'hard']) {
       const mv = E.Bot.play(hand, trick, lvl, { minOpp: 1 + Math.floor(Math.random() * 6) });
       if (mv === null) { assert.ok(trick, 'bots must lead'); continue; }
@@ -351,10 +400,10 @@ t('bot never makes an illegal move', () => {
 
 function simulate(n, rounds, level, withRoles) {
   return new Promise((resolve, reject) => {
-    const g = new Game('SIM', { fast: true });
+    const g = new Game('SIM', { fast: true });   // real minimum applies: n is always 5 or more
     g.addHuman('Host', 'h'); g.size = n; g.botLevel = level;
     if (withRoles) { g.act(1, { type: 'roles', on: true }); g.act(1, { type: 'setrole', pid: 1, role: 'asshole' }); }
-    let done = false, guard = setTimeout(() => { g.destroy(); reject(new Error('stalled in phase ' + g.phase)); }, 20000);
+    let done = false, guard = setTimeout(() => { g.destroy(); reject(new Error('stalled in phase ' + g.phase)); }, 120000);   // big tables take a few seconds a game on timer ticks alone
     g.onChange = () => {
       if (done) return;
       // the lone human is played for by the schedule once marked disconnected
@@ -374,20 +423,21 @@ function simulate(n, rounds, level, withRoles) {
   });
 }
 
-t('simulated games finish for 3 to 8 players at every bot level', async () => {});
+t('simulated games finish for 5 to 12 players at every bot level', async () => {});
 (async () => {
   await Promise.all(waits);
-  for (const n of [3, 4, 5, 6, 7, 8]) {
-    for (const lvl of ['easy', 'medium', 'hard']) {
+  for (const n of [5, 6, 7, 8, 9, 10, 11, 12]) {
+    const R = n >= 9 ? 4 : 6;
+    await Promise.all(['easy', 'medium', 'hard'].map(async lvl => {
       try {
-        const g = await simulate(n, 6, lvl, n % 2 === 0);
+        const g = await simulate(n, R, lvl, n % 2 === 0);
         const total = g.players.reduce((s, p) => s + p.tally.rounds, 0);
-        assert.strictEqual(total, n * 6);
+        assert.strictEqual(total, n * R);
         assert.strictEqual(g.phase, 'gameover');
         assert.ok(g.verdict().asshole.length >= 1);
-        passed++; console.log('ok   sim ' + n + 'p ' + lvl + ' (6 rounds' + (n % 2 === 0 ? ', roles' : '') + ')');
+        passed++; console.log('ok   sim ' + n + 'p ' + lvl + ' (' + R + ' games' + (n % 2 === 0 ? ', roles' : '') + ')');
       } catch (e) { console.log('FAIL sim ' + n + 'p ' + lvl + '\n' + e.stack); process.exitCode = 1; }
-    }
+    }));
   }
   console.log(passed + ' passed' + (process.exitCode ? ', with failures' : ''));
   process.exit(process.exitCode || 0);

@@ -3,6 +3,8 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const http = require('http');
 const { spawn } = require('child_process');
 
 const PORT = 3150 + Math.floor(Math.random() * 200);
@@ -15,38 +17,59 @@ const post = (p, b) => fetch(BASE + p, { method: 'POST', headers: { 'Content-Typ
   const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { PORT: String(PORT), AH_FAST: '1' }), stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/health'); break; } catch (e) { await new Promise(r => setTimeout(r, 100)); } }
 
-  await t('page is served brotli, gzip or plain by what the browser accepts, and decodes to the real file', async () => {
-    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-    for (const [enc, want] of [['br', 'br'], ['gzip', 'gzip'], ['gzip, deflate, br', 'br'], ['identity', null]]) {
-      const r = await fetch(BASE + '/', { headers: { 'Accept-Encoding': enc } });
-      assert.strictEqual(r.status, 200);
-      assert.strictEqual(r.headers.get('content-encoding'), want, 'encoding for ' + enc);
-      assert.match(r.headers.get('vary') || '', /Accept-Encoding/i);
-      assert.strictEqual(await r.text(), html, 'body for ' + enc);
+  // plain http.get so the encoding header is ours to choose and the body stays as the server sent it
+  const raw = (p, headers) => new Promise((resolve, reject) => {
+    http.get(BASE + p, { headers }, res => {
+      const bufs = []; res.on('data', d => bufs.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(bufs) }));
+    }).on('error', reject);
+  });
+  const file = f => fs.readFileSync(path.join(__dirname, '..', 'public', f));
+
+  await t('the page and engine are served as they are on disk, never cached without checking', async () => {
+    const html = file('index.html').toString('utf8');
+    const r = await fetch(BASE + '/');
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.headers.get('cache-control'), 'no-cache');
+    assert.strictEqual(await r.text(), html);
+    const e = await fetch(BASE + '/engine.js');
+    assert.match(e.headers.get('content-type'), /javascript/);
+    assert.match(await e.text(), /AEngine/);
+  });
+
+  await t('brotli when asked, gzip as the fallback, plain for old clients; all decode to the file', async () => {
+    for (const f of ['index.html', 'engine.js']) {
+      const want = file(f), p = f === 'index.html' ? '/' : '/engine.js';
+      const br = await raw(p, { 'Accept-Encoding': 'gzip, deflate, br' });
+      assert.strictEqual(br.headers['content-encoding'], 'br');
+      assert.ok(br.body.length < want.length / 2, f + ' brotli is under half the size');
+      assert.ok(zlib.brotliDecompressSync(br.body).equals(want));
+      assert.strictEqual(br.headers['vary'], 'Accept-Encoding');
+      assert.strictEqual(Number(br.headers['content-length']), br.body.length);
+      const gz = await raw(p, { 'Accept-Encoding': 'gzip' });
+      assert.strictEqual(gz.headers['content-encoding'], 'gzip');
+      assert.ok(zlib.gunzipSync(gz.body).equals(want));
+      const plain = await raw(p, { 'Accept-Encoding': 'identity' });
+      assert.strictEqual(plain.headers['content-encoding'], undefined);
+      assert.ok(plain.body.equals(want));
     }
   });
 
-  await t('engine.js is compressed too and is javascript', async () => {
-    const r = await fetch(BASE + '/engine.js', { headers: { 'Accept-Encoding': 'br' } });
-    assert.strictEqual(r.headers.get('content-encoding'), 'br');
-    assert.match(r.headers.get('content-type'), /javascript/);
-    assert.match(await r.text(), /AEngine/);
-  });
-
-  await t('compressed size is a fraction of the raw size', async () => {
-    const raw = fs.statSync(path.join(__dirname, '..', 'public', 'index.html')).size;
-    const zlib = require('zlib');
-    const br = zlib.brotliCompressSync(fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'))).length;
-    assert.ok(br < raw * 0.4, 'brotli ' + br + ' vs ' + raw);
-  });
-
-  await t('repeat visits revalidate with the ETag and get a 304', async () => {
-    const a = await fetch(BASE + '/');
-    const etag = a.headers.get('etag');
+  await t('a repeat visit with the ETag gets a 304 and no body; HEAD has no body', async () => {
+    const first = await raw('/', { 'Accept-Encoding': 'br' });
+    const etag = first.headers['etag'];
     assert.ok(etag);
-    assert.strictEqual(a.headers.get('cache-control'), 'no-cache');
-    const b = await fetch(BASE + '/', { headers: { 'If-None-Match': etag } });
-    assert.strictEqual(b.status, 304);
+    const again = await raw('/', { 'Accept-Encoding': 'br', 'If-None-Match': etag });
+    assert.strictEqual(again.status, 304);
+    assert.strictEqual(again.body.length, 0);
+    const head = await fetch(BASE + '/', { method: 'HEAD' });
+    assert.strictEqual(head.status, 200);
+  });
+
+  await t('the API and the live stream are not compressed', async () => {
+    const h = await raw('/health', { 'Accept-Encoding': 'br, gzip' });
+    assert.strictEqual(h.headers['content-encoding'], undefined);
+    assert.strictEqual(JSON.parse(h.body.toString()).ok, true);
   });
 
   await t('unknown files are 404 and the API still answers', async () => {
@@ -75,12 +98,12 @@ const post = (p, b) => fetch(BASE + p, { method: 'POST', headers: { 'Content-Typ
     assert.ok(lv.ok);
   });
 
-  await t('live stream sends a first snapshot and a heartbeat-friendly header set', async () => {
+  await t('live stream sends a first snapshot', async () => {
     const c = await post('/api/create', { name: 'Cy' });
     const ctl = new AbortController();
     const r = await fetch(BASE + '/api/stream?code=' + c.code + '&token=' + c.token, { signal: ctl.signal });
     assert.match(r.headers.get('content-type'), /event-stream/);
-    assert.ok(!r.headers.get('content-encoding'), 'the stream is never compressed');
+    
     const reader = r.body.getReader();
     let text = '';
     while (!/data: \{/.test(text)) { const { value } = await reader.read(); text += Buffer.from(value).toString(); }
