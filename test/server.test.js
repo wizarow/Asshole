@@ -14,7 +14,7 @@ async function t(name, fn) { try { await fn(); passed++; console.log('ok   ' + n
 const post = (p, b) => fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
 
 (async () => {
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { PORT: String(PORT), AH_FAST: '1' }), stdio: 'ignore' });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { PORT: String(PORT), AH_FAST: '1', GATE_OFF: '1' }), stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/health'); break; } catch (e) { await new Promise(r => setTimeout(r, 100)); } }
 
   // plain http.get so the encoding header is ours to choose and the body stays as the server sent it

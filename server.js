@@ -21,9 +21,29 @@ function newCode() {
   return null;
 }
 
+// sign-in, results and Playing now
+const night = require('./gn.js')({
+  game: 'asshole', hostId: g => g.hostId, starts: ['start'],
+  describe(g) {
+    const phase = g.phase === 'lobby' ? 'lobby' : g.phase === 'gameover' ? 'done' : 'playing';
+    const h = g.byId(g.hostId);
+    let result = null;
+    // a game runs over many rounds: whoever has been President most is ahead, and the standings are kept as it goes
+    if (g.phase === 'roundover' || g.phase === 'gameover') {
+      const top = g.verdict().president;
+      result = {
+        players: g.players.filter(p => p.tally.rounds > 0).map(p => ({ id: p.id, name: p.name, bot: p.bot, won: top.includes(p.id), score: p.tally.president })),
+        note: g.round + (g.round === 1 ? ' round' : ' rounds')
+      };
+    }
+    return { phase, host: h ? h.name : '?', people: g.players, result };
+  }
+});
+
 function broadcast(code) {
   const g = rooms.get(code), m = streams.get(code);
   if (!g || !m) return;
+  night.changed(g);
   m.forEach((set, pid) => {
     const data = 'data: ' + JSON.stringify(g.snapshot(pid)) + '\n\n';
     set.forEach(res => { try { res.write(data); } catch (e) {} });
@@ -107,6 +127,7 @@ process.on('unhandledRejection', e => console.error('unhandled', e));
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
+    if (req.method === 'GET' && await night.handle(req, res, url.pathname)) return;
     if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true, rooms: rooms.size });
     if (req.method === 'GET' && url.pathname === '/api/ping') return send(res, 200, { t: Date.now() });
 
@@ -145,6 +166,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
       const b = await readBody(req);
       const code = String(b.code || '').toUpperCase();
+      const find = x => {
+        const room = rooms.get(String(x.code || '').toUpperCase()), me = room && room.byToken(x.token);
+        return me ? { room, id: me.id, name: me.name } : null;
+      };
+      if (await night.handle(req, res, url.pathname, b, find, send)) return;
+
+      // starting a room needs a sign-in with host access; joining needs only the code
+      if (url.pathname === '/api/create' || url.pathname === '/api/join') {
+        const no = url.pathname === '/api/create' ? await night.mayCreate(b.pass) : await night.mayJoin(b.pass);
+        if (no) return send(res, no.status, no.body);
+      }
 
       if (url.pathname === '/api/create') {
         const g = makeRoom();
@@ -153,6 +185,7 @@ const server = http.createServer(async (req, res) => {
         const r = g.addHuman(b.name, token);
         if (r.err) { rooms.delete(g.code); streams.delete(g.code); return send(res, 400, r); }
         if (b.roles) g.act(r.pid, { type: 'roles', on: true });
+        night.created(g, b.pass, r.pid);
         return send(res, 200, { code: g.code, token, pid: r.pid });
       }
       if (url.pathname === '/api/join') {
@@ -161,6 +194,8 @@ const server = http.createServer(async (req, res) => {
         const token = crypto.randomBytes(12).toString('hex');
         const r = g.addHuman(b.name, token);
         if (r.err) return send(res, 400, r);
+        const me = g.byId(r.pid);
+        night.joined(g, b.pass, r.pid, me && me.name);
         return send(res, 200, { code, token, pid: r.pid });
       }
       if (url.pathname === '/api/rejoin') {
@@ -170,8 +205,12 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { code, token: b.token, pid: p.id });
       }
       if (url.pathname === '/api/act') {
-        const g = rooms.get(code);
-        const p = g && g.byToken(b.token);
+        let g = rooms.get(code);
+        let p = g && g.byToken(b.token);
+        if (!p) return send(res, 404, { err: 'Room not found' });
+        const no = await night.beforeAct(g, p.id, b.a && b.a.type, b.pass);
+        if (no) return send(res, 403, no);
+        g = rooms.get(code); p = g && g.byToken(b.token);   // the room may have changed while we were asking
         if (!p) return send(res, 404, { err: 'Room not found' });
         const r = g.act(p.id, b.a);
         // the reply carries the sender's fresh state so their screen updates without waiting for the stream
@@ -203,9 +242,10 @@ setInterval(() => {
   rooms.forEach((g, code) => {
     const idle = now - g.touched > 3 * 3600 * 1000;
     const live = streams.get(code) && streams.get(code).size > 0;
-    if (g.closed || (idle && !live)) { g.destroy(); rooms.delete(code); streams.delete(code); }
+    if (g.closed || (idle && !live)) { night.closed(g); g.destroy(); rooms.delete(code); streams.delete(code); }
   });
 }, 10 * 60 * 1000);
+night.beat(rooms, code => !!(streams.get(code) && streams.get(code).size));
 
 ['/index.html', '/engine.js'].forEach(loadAsset);   // compress before the first visitor arrives
 server.listen(PORT, () => console.log('Asshole listening on ' + PORT));

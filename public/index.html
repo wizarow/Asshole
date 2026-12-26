@@ -135,7 +135,7 @@ button.cd2{padding:3px 4px}
   .btn{height:48px}.lh{font-size:1.9rem}
   .chart .nd{min-height:32px}
 }
-@media (max-width:340px){.strip{gap:4px}.pn .pc{font-size:.66rem}.pn .pnm{font-size:.78rem}.cd2.lg{width:60px;height:86px}.slot{width:52px;height:75px}}
+@media (max-width:340px){.lh{font-size:1.65rem}.stamp{font-size:.66rem;letter-spacing:.05em;padding:3px 5px}.strip{gap:4px}.pn .pc{font-size:.66rem}.pn .pnm{font-size:.78rem}.cd2.lg{width:60px;height:86px}.slot{width:52px;height:75px}}
 .acts .btn{flex:1}
 .acts .pri{flex:2}
 /* chat strip + topbar */
@@ -192,10 +192,13 @@ table.tl td:first-child{font-family:'Courier Prime','Courier New',monospace;font
 <div id="app"></div>
 <div id="modal"></div>
 <div id="toast"></div>
+<script src="/gn.js"></script>
 <script src="engine.js"></script>
 <script>
 (function(){
 'use strict';
+// the sign-in box comes from gn.js; without it (the demo file) it is simply left out
+var Night=window.GNight||{init:function(){},gate:function(h){return h},name:function(){return''}};
 var E=window.AEngine;
 var DEMO=!!window.__DEMO;
 var VER='v1 · Ishan Atul’s render';
@@ -441,7 +444,7 @@ function homeHTML(){
   +'<div class="mid" aria-hidden="true">'+chartHTML(staticTiers())+'<p class="cap" style="margin-top:8px">Fig. 1. Everyone reports upward.<br>The Asshole reports to everyone.</p></div>'
   +'<div class="sec">'
   +'<div class="cell"><label class="lbl" for="nm">Employee name</label><input id="nm" type="text" maxlength="16" autocomplete="off" autocapitalize="words" placeholder="Full name, for the directory" value="'+esc(hName)+'"></div>'
-  +'<button class="btn pri" data-a="create">Start a table</button>'
+  +Night.gate('<button class="btn pri" data-a="create">Start a table</button>')
   +'<div class="row"><input id="rc" class="code" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="CODE" aria-label="Room code" value="'+esc(hCode)+'"><button class="btn" style="flex:1" data-a="join">Join with a code</button></div>'
   +'<label class="chk"><input type="checkbox" id="rl"'+(hRoles?' checked':'')+'><span>Start with roles (pick the titles to carry on a game)</span></label>'
   +'<div class="err" role="alert">'+esc(errMsg)+'</div>'
@@ -814,6 +817,7 @@ function relayout(){clearTimeout(rzT);rzT=setTimeout(function(){var w=availW();i
 window.addEventListener('resize',relayout);
 window.addEventListener('orientationchange',relayout);
 if(window.ResizeObserver)new ResizeObserver(relayout).observe(document.body);
+if(!DEMO)Night.init({session:function(){return sess},render:function(){if(!hName&&Night.name())hName=Night.name();if(!snap)render()}});
 applyUI();
 render();
 if(sess&&!DEMO)tryRejoin();
